@@ -1,0 +1,65 @@
+# Socle commun : PostgreSQL (users), discovery-service, gateway-service, user-service.
+#
+#   cp .env.example .env     # puis remplir les valeurs
+#   docker compose up -d --build
+#
+# Les services des équipes A, B et C sont dans leurs dépôts (voir README.md, section « Brancher les équipes »).
+
+x-service-env: &common-env
+  EUREKA_URL: http://discovery-service:8761/eureka
+  EUREKA_INSTANCE_PREFER_IP_ADDRESS: "true"
+  DB_USERNAME: ${DB_USERNAME:?DB_USERNAME doit être défini dans .env}
+  DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD doit être défini dans .env}
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: bankati_users
+      POSTGRES_USER: ${DB_USERNAME:?DB_USERNAME doit être défini dans .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD doit être défini dans .env}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d bankati_users"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  discovery-service:
+    image: ${IMAGE_PREFIX:-cartati-socle}/discovery-service:${TAG:-local}
+    build: { context: ., dockerfile: discovery-service/Dockerfile }
+    ports:
+      - "127.0.0.1:8761:8761"
+
+  gateway-service:
+    image: ${IMAGE_PREFIX:-cartati-socle}/gateway-service:${TAG:-local}
+    build: { context: ., dockerfile: gateway-service/Dockerfile }
+    environment:
+      <<: *common-env
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET doit être défini dans .env}
+    depends_on: [discovery-service]
+    ports:
+      # Seul point d'entrée public : les fronts et les clients passent par ici.
+      - "8080:8080"
+
+  user-service:
+    image: ${IMAGE_PREFIX:-cartati-socle}/user-service:${TAG:-local}
+    build: { context: ., dockerfile: user-service/Dockerfile }
+    environment:
+      <<: *common-env
+      DB_URL: jdbc:postgresql://postgres:5432/bankati_users
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET doit être défini dans .env}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?INTERNAL_API_TOKEN doit être défini dans .env}
+      ADMIN_PHONE: ${ADMIN_PHONE:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      discovery-service: { condition: service_started }
+    ports:
+      - "127.0.0.1:8081:8081"
+
+volumes:
+  postgres-data:

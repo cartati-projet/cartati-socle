@@ -1,0 +1,22 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:users;MODE=PostgreSQL;DB_CLOSE_DELAY=-1
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+
+eureka:
+  client:
+    enabled: false
+
+bankati:
+  jwt:
+    secret: cle-de-test-uniquement-minimum-32-caracteres-0123456789
+    expiration-minutes: 30
+  internal:
+    token: jeton-interne-de-test-uniquement
+  bootstrap:
+    admin-phone: "0600000000"
+    admin-password: Admin-Initial-2026

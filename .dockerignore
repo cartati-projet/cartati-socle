@@ -1,0 +1,8 @@
+**/target
+.git
+.env
+*.md
+**/.idea
+**/*.iml
+porteur-app
+**/node_modules

@@ -1,0 +1,58 @@
+name: CI socle
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Build + tests Java
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      # Les tests *IT utilisent H2 en mode PostgreSQL : aucun secret ni base externe nécessaire.
+      - name: Compiler et tester
+        run: mvn -B -ntp verify
+      - name: Rapports de tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapports-surefire
+          path: '**/target/surefire-reports/'
+
+  images:
+    name: Les images Docker se construisent
+    needs: [backend]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: discovery-service, file: discovery-service/Dockerfile, context: . }
+          - { name: gateway-service, file: gateway-service/Dockerfile, context: . }
+          - { name: user-service, file: user-service/Dockerfile, context: . }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # Vérifie seulement que chaque Dockerfile construit une image : rien n'est publié ici (c'est le travail du CD).
+      - name: Construire (sans publier)
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: false
+          cache-from: type=gha,scope=ci-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=ci-${{ matrix.name }}

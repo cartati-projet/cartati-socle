@@ -1,0 +1,117 @@
+name: CD socle
+
+# Déploiement continu. Il ne démarre QUE si la CI est verte sur main (aucun test n'est refait ici) :
+#   1. « publier »  : une image Docker par service, versionnée avec le commit, publiée sur ghcr.io ;
+#   2. « deployer » : mise à jour des conteneurs sur le serveur commun (ignorée tant que DEPLOY_HOST n'existe pas).
+# Relance manuelle possible : onglet Actions, « CD socle », Run workflow (champ « version » optionnel : v1.0.0).
+
+on:
+  workflow_run:
+    workflows: ["CI socle"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Étiquette de version en plus du commit (ex. v1.0.0), facultative"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-socle
+  cancel-in-progress: false
+
+jobs:
+  publier:
+    name: Publier ${{ matrix.name }}
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: discovery-service, file: discovery-service/Dockerfile, context: . }
+          - { name: gateway-service, file: gateway-service/Dockerfile, context: . }
+          - { name: user-service, file: user-service/Dockerfile, context: . }
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Commit à publier
+        run: echo "SHA=${{ github.event.workflow_run.head_sha || github.sha }}" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Étiquettes de l'image
+        id: tags
+        env:
+          VERSION: ${{ github.event.inputs.version }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.name }}"
+          {
+            echo "tags<<EOF"
+            echo "$IMAGE:$SHA"
+            echo "$IMAGE:latest"
+            if [ -n "$VERSION" ]; then echo "$IMAGE:$VERSION"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      - name: Connexion au registre (jeton fourni par GitHub, aucun secret à créer)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Construire et publier
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SHA }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  deployer:
+    name: Déploiement dans l'environnement commun
+    needs: publier
+    runs-on: ubuntu-latest
+    environment: commun
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Vérifier que le déploiement est configuré
+        id: cfg
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          if [ -z "$HOST" ]; then
+            echo "Secrets de déploiement absents : étape ignorée (voir CICD.md)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Mise à jour des conteneurs sur le serveur commun
+        if: steps.cfg.outputs.ready == 'true'
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          TAG: ${{ github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          SSH="ssh -i $HOME/.ssh/id_deploy -o StrictHostKeyChecking=yes $DEPLOY_USER@$HOST"
+          # Le jeton passe par l'entrée standard : il n'apparaît dans aucune ligne de commande.
+          printf '%s' "$GHCR_TOKEN" | $SSH "docker login ghcr.io -u $ACTOR --password-stdin"
+          $SSH "cd /opt/cartati && TAG=$TAG docker compose pull gateway-service user-service discovery-service && TAG=$TAG docker compose up -d --no-build --no-deps gateway-service user-service discovery-service"

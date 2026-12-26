@@ -1,0 +1,60 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: gateway-service
+  cloud:
+    gateway:
+      routes:
+        - id: user-service-auth
+          uri: lb://user-service
+          predicates:
+            - Path=/api/auth/**
+        - id: user-service-users
+          uri: lb://user-service
+          predicates:
+            - Path=/api/users/**
+        # Équipe A : acquéreur (paiements) et espace commerçant. /internal n'est jamais routé.
+        - id: acquirer-service
+          uri: lb://acquirer-service
+          predicates:
+            - Path=/api/acquirer/**
+        - id: merchant-service
+          uri: lb://merchant-service
+          predicates:
+            - Path=/api/merchant/**
+        # Équipe B : switch (administration : mode panne, journal) et compensation. /internal n'est jamais routé.
+        - id: switch-service
+          uri: lb://switch-service
+          predicates:
+            - Path=/api/switch/**
+        - id: clearing-service
+          uri: lb://clearing-service
+          predicates:
+            - Path=/api/clearing/**
+        # Équipe C : banque émettrice (porteurs, comptes, cartes) et suivi de la réconciliation. /internal n'est jamais routé.
+        - id: issuer-service
+          uri: lb://issuer-service
+          predicates:
+            - Path=/api/issuer/**
+        - id: reconciliation-service
+          uri: lb://reconciliation-service
+          predicates:
+            - Path=/api/reconciliation/**
+
+bankati:
+  jwt:
+    # Même clé que user-service (variable JWT_SECRET)
+    secret: ${JWT_SECRET}
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
